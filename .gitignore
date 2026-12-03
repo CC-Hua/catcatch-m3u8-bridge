@@ -1,0 +1,15 @@
+# 构建产物（根目录的 exe/zip；scripts 下的预编译二进制是源码资源，保留）
+_build/
+/*.exe
+/*.zip
+
+# 运行时生成
+downloader.path
+*.log
+
+# 系统/编辑器
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+*.user
