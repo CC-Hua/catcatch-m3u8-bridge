@@ -1,0 +1,17 @@
+/target:winexe
+/optimize+
+/nologo
+/out:"_build\panel.exe"
+/win32icon:"app_icon.ico"
+/reference:System.dll
+/reference:System.Drawing.dll
+/reference:System.Windows.Forms.dll
+/resource:"scripts\deploy.ps1",res_deploy
+/resource:"scripts\test.ps1",res_test
+/resource:"scripts\upgrade.ps1",res_upgrade
+/resource:"scripts\uninstall.ps1",res_uninstall
+/resource:"scripts\catcatch_xyyx.ps1",res_bridge
+/resource:"scripts\URLProtocol.exe",res_proto
+/resource:"scripts\catcatch_launcher.exe",res_launcher
+/resource:"scripts\catcatch.ico",res_icon
+"Program.cs"
