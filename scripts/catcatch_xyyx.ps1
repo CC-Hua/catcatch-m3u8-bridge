@@ -125,7 +125,7 @@ function Find-DownloaderPort {
 # ====== 托盘气泡 / 桌面失败日志 / 统一收尾 ======
 # 气泡与失败日志在 DryRun / CatCatchTest 下静默；由 Finish 统一决定是否触发。
 
-# ====== AUMID：让 Toast 标题栏显示"猫抓调用逍遥一仙"+ 应用图标 ======
+# ====== AUMID：让 Toast 标题栏显示"猫抓调用M3U8批量下载器"+ 应用图标 ======
 # Windows 的 Toast 标题栏图标取自 AUMID 注册表映射，而非 NotifyIcon.BalloonTipIcon。
 # 若进程 AUMID 未设置，系统会按进程名(Windows PowerShell 5.1)生成临时 AUMID，
 # 并可能沿用历史遗留的图标(如红叉)。显式注册本应用 AUMID 即可彻底规避。
@@ -139,14 +139,14 @@ function Initialize-AppIdentity {
         $needWrite = $true
         if (Test-Path -LiteralPath $key) {
             $cur = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-            if ($cur -and $cur.DisplayName -eq '猫抓调用逍遥一仙' -and
+            if ($cur -and $cur.DisplayName -eq '猫抓调用M3U8批量下载器' -and
                 (-not $hasIcon -or $cur.IconUri -eq $AppIconFile)) {
                 $needWrite = $false
             }
         }
         if ($needWrite) {
             if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
-            Set-ItemProperty -LiteralPath $key -Name 'DisplayName' -Value '猫抓调用逍遥一仙' -Type String -Force
+            Set-ItemProperty -LiteralPath $key -Name 'DisplayName' -Value '猫抓调用M3U8批量下载器' -Type String -Force
             if ($hasIcon) { Set-ItemProperty -LiteralPath $key -Name 'IconUri' -Value $AppIconFile -Type String -Force }
         }
         if (-not ('AppUserModelIdNative' -as [type])) {
@@ -303,9 +303,9 @@ function Finish([int] $code, [string] $why = '', [switch] $fail, [switch] $silen
     if (-not ($DryRun -or $CatCatchTest -or $silent)) {
         if ($fail) {
             Write-CallFailLog $why
-            Show-Balloon '猫抓调用逍遥一仙 - 调用失败' $why 'error'
+            Show-Balloon '猫抓调用M3U8批量下载器 - 调用失败' $why 'error'
         } else {
-            Show-Balloon '猫抓调用逍遥一仙' '调用成功，任务已推送到下载器' 'info'
+            Show-Balloon '猫抓调用M3U8批量下载器' '调用成功，任务已推送到下载器' 'info'
         }
     }
     exit $code
