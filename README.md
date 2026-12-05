@@ -69,7 +69,7 @@ M3U8 批量下载器  (127.0.0.1:8787 内置 HTTP 接口)
 - **分片忽略失败**：脚本新拉起下载器时推送 `#NFAIL,1`（持续生效配置命令，不产生任务）；下载器已运行时不推送，保留用户手动设置。
 - **文件名**：取猫抓传入的标题，清洗 `\/:*?"<>|,` 等非法字符，空则回退时间戳。
 - **气泡通知**：使用 WinRT 原生 Toast（`Windows.UI.Notifications`）。Windows 11 会把传统 `NotifyIcon.ShowBalloonTip` 转成系统 Toast 并忽略其 timeout 参数（固定显示约 5 秒），因此改用 WinRT `Show()` + 定时 `Hide()` 精确控制为 2 秒；WinRT 不可用的老系统回退到 NotifyIcon。
-- **AUMID**：显式注册 `CatCatch.XiaoyaoYixian.Bridge`（DisplayName=猫抓调用逍遥一仙，IconUri=部署目录\catcatch.ico）并调用 `SetCurrentProcessExplicitAppUserModelID`。原因：Toast 标题栏图标取自 AUMID 注册表映射，而非 `BalloonTipIcon`；不显式设置会沿用历史遗留图标（如红叉）。
+- **AUMID**：显式注册 `CatCatch.XiaoyaoYixian.Bridge`（DisplayName=猫抓调用M3U8批量下载器，IconUri=部署目录\catcatch.ico）并调用 `SetCurrentProcessExplicitAppUserModelID`。原因：Toast 标题栏图标取自 AUMID 注册表映射，而非 `BalloonTipIcon`；不显式设置会沿用历史遗留图标（如红叉）。
 - **失败日志**：部署目录 `catcatch_调用失败.log`，单文件累积、时间戳分隔、原因自动补全。
 - **下载器选择**：`downloader.path` 优先；缺失时扫描 `M3U8*.exe`，按 exe 文件版本（FileVersion）数值最高挑选，而非修改时间。
 
