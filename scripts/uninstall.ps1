@@ -73,14 +73,16 @@ try {
         $deployDir = $TargetDir
     } elseif (Test-Path $cmdKey) {
         $reg = Get-ItemProperty -Path $cmdKey -ErrorAction SilentlyContinue
-        $t = [string]$reg.Target
-        if ($t -match '(?i)-File\s+"([^"]+)"') {
+        # 部署目录 = 默认处理器(启动器)所在目录
+        $d = [string]$reg.'(default)'
+        if ($d -match '^"([^"]+)"') {
             $cand = $Matches[1]
             if (Test-Path -LiteralPath $cand) { $deployDir = Split-Path -Parent $cand }
         }
+        # 旧版残留：从 Target 反推
         if (-not $deployDir) {
-            $d = [string]$reg.'(default)'
-            if ($d -match '^"([^"]+)"') {
+            $t = [string]$reg.Target
+            if ($t -match '(?i)-File\s+"([^"]+)"') {
                 $cand = $Matches[1]
                 if (Test-Path -LiteralPath $cand) { $deployDir = Split-Path -Parent $cand }
             }
@@ -101,21 +103,32 @@ try {
         Write-Host "[--] catdl 协议注册表键不存在。"
     }
 
+    # ====== 2b. 删除通知应用标识(AUMID) ======
+    $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\CatCatch.XiaoyaoYixian.Bridge'
+    if ($SkipReg) {
+        Write-Host "[--] 按 -SkipReg 要求，跳过 AUMID 删除。"
+    } elseif (Test-Path $aumidKey) {
+        try { Remove-Item -Path $aumidKey -Recurse -Force; Write-Host "[OK] 已删除通知应用标识(AUMID)。" }
+        catch { [void]$reasons.Add("删除 AUMID 失败: " + $_.Exception.Message) }
+    }
+
     # ====== 3. 删除注册表指向的部署脚本 ======
     if ($KeepFiles) {
         Write-Host "[--] 按 -KeepFiles 要求，保留部署脚本文件。"
     } elseif (Test-Path -LiteralPath $deployDir) {
         $leaf = Split-Path -Leaf $deployDir
-        $isOurDir = (($leaf -ieq 'catcatch') -and (Test-Path -LiteralPath (Join-Path $deployDir 'URLProtocol.exe')))
+        $isOurDir = (($leaf -ieq 'catcatch') -and (Test-Path -LiteralPath (Join-Path $deployDir 'catcatch_launcher.exe')))
         if ($isOurDir) {
             try { Set-Location -Path (Split-Path -Parent $deployDir) } catch { }
             try { Remove-Item -LiteralPath $deployDir -Recurse -Force; Write-Host ("[OK] 已删除部署目录: " + $deployDir) }
             catch { [void]$reasons.Add("删除部署目录失败: " + $_.Exception.Message) }
         } else {
             $known = @(
-                'catcatch_xyyx.ps1', 'deploy.ps1', 'test.ps1', 'uninstall.ps1', 'upgrade.ps1',
-                'URLProtocol.exe', 'downloader.path', 'catcatch_launcher.exe', 'catcatch.ico',
-                '一键部署.bat', '一键卸载.bat', '一键测试.bat', '一键升级.bat'
+                'catcatch_launcher.exe', 'catcatch.ico', 'downloader.path', 'port.cache',
+                'deploy.ps1', 'test.ps1', 'uninstall.ps1', 'upgrade.ps1',
+                '一键部署.bat', '一键卸载.bat', '一键测试.bat', '一键升级.bat',
+                # 旧链残留文件（老版本升上来的机器可能还在）
+                'URLProtocol.exe', 'catcatch_xyyx.ps1'
             )
             $removed = 0; $failed = 0
             foreach ($f in $known) {

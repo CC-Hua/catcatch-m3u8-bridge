@@ -2,7 +2,7 @@
 test.ps1 - 一键测试猫抓调用逍遥一仙是否生效
 检查: 1)catdl协议注册 2)依赖文件 3)模拟一次猫抓调用(仅DryRun不真下载)
 运行: powershell -ExecutionPolicy Bypass -File .\test.ps1 [-PanelMode]
-  -PanelMode: 面板调用时使用，直接跑桥接脚本(同进程，不弹窗)，不经过 URLProtocol。
+  -PanelMode: 面板调用时附带，行为已与命令行一致（保留为兼容参数）。
 #>
 param([switch] $PanelMode)
 
@@ -19,16 +19,12 @@ function Resolve-DeployDir {
     $regCmd = 'HKCU:\Software\Classes\catdl\shell\open\command'
     $reg = Get-ItemProperty -LiteralPath $regCmd -ErrorAction SilentlyContinue
     if ($reg) {
-        $t = [string]$reg.Target
-        # 兼容两种 Target 格式：
-        #   旧 = powershell ... -File "部署目录\catcatch_xyyx.ps1"
-        #   新 = "部署目录\catcatch_launcher.exe" "部署目录\catcatch_xyyx.ps1"
-        $cands = @()
-        if ($t -match '(?i)-File\s+"([^"]+)"') { $cands += $Matches[1] }
-        foreach ($m in [regex]::Matches($t, '"([^"]*catcatch_xyyx\.ps1)"')) { $cands += $m.Groups[1].Value }
-        foreach ($cand in $cands) {
-            $d = Split-Path -Parent $cand
+        # 部署目录 = 默认处理器(启动器)所在目录，用它下面的 downloader.path 做二次确认
+        $d0 = [string]$reg.'(default)'
+        if ($d0 -match '^\s*"([^"]+)"') {
+            $d = Split-Path -Parent $Matches[1]
             if ($d -and (Test-Path -LiteralPath (Join-Path $d 'downloader.path'))) { return $d }
+            if ($d -and (Test-Path -LiteralPath (Join-Path $d 'catcatch_launcher.exe'))) { return $d }
         }
     }
     return $null
@@ -74,28 +70,27 @@ Write-Host "`n[1/3] 检查 catdl 协议注册:"
 $cmdKey = 'Registry::HKEY_CLASSES_ROOT\catdl\shell\open\command'
 $reg = Get-ItemProperty -Path $cmdKey -ErrorAction SilentlyContinue
 if (-not $reg) {
-    BAD "catdl 协议未注册 -> 请先运行 一键部署.bat"
+    BAD "catdl 协议未注册 -> 请先运行一键部署"
 } else {
     OK "catdl 协议已注册"
-    Write-Host ("         处理器: " + $reg.'(default)') -ForegroundColor DarkGray
-    Write-Host ("         Target : " + $reg.Target) -ForegroundColor DarkGray
-    $t = [string]$reg.Target
+    $def = [string]$reg.'(default)'
+    Write-Host ("         处理器: " + $def) -ForegroundColor DarkGray
     $protoRoot = Get-Item -Path 'Registry::HKEY_CLASSES_ROOT\catdl' -ErrorAction SilentlyContinue
     if ($protoRoot -and ($null -ne $protoRoot.GetValue('URL Protocol'))) { OK "URL Protocol 标记存在" } else { BAD "缺少 URL Protocol 空值标记" }
-    if ($t -match '(?i)catcatch_xyyx\.ps1') { OK "Target 指向桥接脚本" } else { BAD "Target 未指向桥接脚本" }
-    # 兼容两种 Target 格式：旧=powershell -File "脚本"；新="启动器.exe" "脚本"
-    $scriptPathOk = $false
-    foreach ($m in [regex]::Matches($t, '"([^"]*catcatch_xyyx\.ps1)"')) {
-        if (Test-Path -LiteralPath $m.Groups[1].Value) { $scriptPathOk = $true; break }
-    }
-    if ($scriptPathOk) { OK "Target 指向的脚本文件存在" } else { BAD "Target 未指向有效脚本" }
-    if ($t -match '(?i)powershell|catcatch_launcher\.exe') { OK "Target 使用有效启动程序(PowerShell/启动器)" } else { BAD "Target 启动程序异常" }
+    # 默认值就是系统调用的处理器：必须直接指向启动器(无中转)
+    $procPath = $null
+    if ($def -match '^\s*"([^"]+)"') { $procPath = $Matches[1] }
+    if ($procPath -and ((Split-Path -Leaf $procPath) -ieq 'catcatch_launcher.exe')) { OK "默认处理器为原生启动器(直连模式)" }
+    else { BAD ("默认处理器不是 catcatch_launcher.exe: " + $def) }
+    if ($procPath -and (Test-Path -LiteralPath $procPath)) { OK "处理器文件存在" } else { BAD ("处理器文件不存在: " + $procPath) }
+    # 旧链注册表项应当已被清理
+    if (-not $protoRoot -or ($null -eq $protoRoot.GetValue('shell\open\command\Target'))) { OK "无旧链注册表项(Target)" }
+    else { BAD "仍有旧链注册表项 Target，请重新部署" }
 }
 
 # --- 2. 依赖文件（基于 checkDir：可能是源包目录或注册表指向的部署目录）---
 Write-Host "`n[2/3] 检查依赖文件 (目录: $checkDir):"
-$urlProto = Join-Path $checkDir 'URLProtocol.exe'
-$wrapper  = Join-Path $checkDir 'catcatch_xyyx.ps1'
+$launcherExe = Join-Path $checkDir 'catcatch_launcher.exe'
 $exe      = $null
 $exeCfg   = Join-Path $checkDir 'downloader.path'
 if (Test-Path -LiteralPath $exeCfg) {
@@ -111,53 +106,95 @@ if (-not $exe) {
         $probe = Split-Path -Parent $probe
     }
 }
-if (Test-Path -LiteralPath $urlProto) { OK "URLProtocol.exe 存在" } else { BAD "缺少 URLProtocol.exe" }
-if (Test-Path -LiteralPath $wrapper)  { OK "catcatch_xyyx.ps1 存在" } else { BAD "缺少桥接脚本" }
+if (Test-Path -LiteralPath $launcherExe) { OK "catcatch_launcher.exe 存在" } else { BAD "缺少 catcatch_launcher.exe" }
+# 旧链文件不应再存在（部署时会自动清理）
+if (Test-Path -LiteralPath (Join-Path $checkDir 'URLProtocol.exe')) { BAD "仍有旧链文件 URLProtocol.exe，请重新部署" } else { OK "无旧链文件(URLProtocol.exe)" }
+if (Test-Path -LiteralPath (Join-Path $checkDir 'catcatch_xyyx.ps1')) { BAD "仍有旧链文件 catcatch_xyyx.ps1，请重新部署" } else { OK "无旧链文件(桥接脚本)" }
+# 部署目录应保持最小：只留启动器 + 图标 + downloader.path，不该有脚本副本
+if ($checkDir -ine $scriptDir) {
+    $leftovers = @(Get-ChildItem -LiteralPath $checkDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -in @('.ps1', '.bat', '.cmd') })
+    if ($leftovers.Count -eq 0) { OK "部署目录已最小化(无脚本副本)" }
+    else { BAD ("部署目录仍有多余脚本: " + (($leftovers | ForEach-Object { $_.Name }) -join ', ')) }
+} else { OK "源包目录，跳过最小化检查" }
 if (Test-Path -LiteralPath $exeCfg)   { OK "downloader.path 存在" } else { BAD "缺少 downloader.path，请先运行一键部署" }
 if ($exe) { OK ("找到下载器: " + $exe.Name) } else { BAD "未找到 M3U8*.exe" }
 
 # --- 3. 模拟猫抓调用 ---
 Write-Host "`n[3/3] 模拟猫抓调用 (DryRun，不会真正下载):"
-if ($reg -and (Test-Path -LiteralPath $urlProto)) {
+if ($reg -and $procPath -and (Test-Path -LiteralPath $procPath)) {
     $before = 0
-    if (Test-Path $logFile) { $before = (Get-Content $logFile -ErrorAction SilentlyContinue).Count }
+    if (Test-Path $logFile) { $before = @(Get-Content $logFile -Encoding UTF8 -ErrorAction SilentlyContinue).Count }
     $testUrl = 'catdl:"https://example.com/test.m3u8" "https://example.com/" "__catcatch_test__" -DryRun'
     try {
-        if ($PanelMode) {
-            # 面板模式：用 .NET Process 后台跑桥接脚本，CreateNoWindow 确保不弹窗，
-            # 且不经 URLProtocol 提权。等它写完日志再继续。
-            $panelPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            if (-not (Test-Path -LiteralPath $panelPs)) { $panelPs = 'powershell.exe' }
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $panelPs
-            $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $wrapper + '" "https://example.com/test.m3u8" "https://example.com/" "__catcatch_test__" -DryRun'
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
-            $proc = New-Object System.Diagnostics.Process
-            $proc.StartInfo = $psi
-            [void]$proc.Start()
-            [void]$proc.WaitForExit(8000)
-            $proc.Dispose()
-        } else {
-            & $urlProto $testUrl
+        # 走 ShellExecute 触发协议：系统按注册表的 "%1" 做字面替换，与浏览器点击同形态。
+        # 再补一次命令行拆分形态与猫抓真实编码形态，三种都验。
+        $defVal = [string]$reg.'(default)'
+        Write-Host ("         处理器: " + $defVal) -ForegroundColor DarkGray
+        # ① 经 shell 触发（与浏览器/猫抓点击同一路径）
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $testUrl
+        $psi.UseShellExecute = $true
+        $psi.CreateNoWindow = $true
+        try { [void][System.Diagnostics.Process]::Start($psi) }
+        catch { BAD ("ShellExecute 触发失败: " + $_.Exception.Message) }
+        Start-Sleep -Milliseconds 800
+        # ② 再按注册表 "%1" 的字面替换拼一次命令行：这是 argv 会被拆碎的形态，
+        #    必须靠启动器自己还原原始命令行（单参数直调掩盖不了这个问题）
+        $defProc = $null
+        if ($defVal -match '^\s*"([^"]+)"') { $defProc = $Matches[1] }
+        if ($defProc -and (Test-Path -LiteralPath $defProc)) {
+            $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+            $psi2.FileName = $defProc
+            $psi2.Arguments = ' "' + $testUrl + '"'
+            $psi2.UseShellExecute = $false
+            $psi2.CreateNoWindow = $true
+            try { $p2 = [System.Diagnostics.Process]::Start($psi2); [void]$p2.WaitForExit(8000) }
+            catch { BAD ("字面替换形态触发失败: " + $_.Exception.Message) }
+        }
+        Start-Sleep -Milliseconds 600
+        # ③ 再按猫抓真实传参形态打一次：整条模板被 URL 编码(引号=%22、空格=%20)、单参数
+        $encUrl = 'catdl:%22https://example.com/test.m3u8?a=1&b=2%22%20%22https://example.com/%22%20%22__catcatch_enc__%22%20-DryRun'
+        if ($defProc -and (Test-Path -LiteralPath $defProc)) {
+            $psi3 = New-Object System.Diagnostics.ProcessStartInfo
+            $psi3.FileName = $defProc
+            $psi3.Arguments = ' "' + $encUrl + '"'
+            $psi3.UseShellExecute = $false
+            $psi3.CreateNoWindow = $true
+            try { $p3 = [System.Diagnostics.Process]::Start($psi3); [void]$p3.WaitForExit(8000) }
+            catch { BAD ("编码形态触发失败: " + $_.Exception.Message) }
         }
         # 5.1 冷启动较慢，轮询最多 10 秒直到日志出现本次标记
         $seen = $false
         for ($w = 0; $w -lt 20; $w++) {
             Start-Sleep -Milliseconds 500
             if (Test-Path $logFile) {
-                $tail = @(Get-Content $logFile -Tail 40 -ErrorAction SilentlyContinue)
-                if ($tail -match '__catcatch_test__') { $seen = $true; break }
+                # 只看本次新增行，避免匹配到历史调用残留的标记而提前判定
+                $all = @(Get-Content $logFile -Encoding UTF8 -ErrorAction SilentlyContinue)
+                if ($all.Count -gt $before) {
+                    $fresh = @($all[$before..($all.Count - 1)])
+                    if ($fresh -match '__catcatch_test__') { $seen = $true; break }
+                }
             }
         }
         $lines = @()
-        if (Test-Path $logFile) { $lines = @(Get-Content $logFile -ErrorAction SilentlyContinue) }
+        if (Test-Path $logFile) { $lines = @(Get-Content $logFile -Encoding UTF8 -ErrorAction SilentlyContinue) }
         $recent = @()
         if ($lines.Count -gt $before) { $recent = $lines[$before..($lines.Count - 1)] }
-        if ($seen -or ($recent -match '__catcatch_test__')) { OK "调用链生效: URLProtocol -> PowerShell -> 桥接脚本" }
+        if ($seen -or ($recent -match '__catcatch_test__')) { OK "调用链生效: 默认处理器 -> 原生启动器 -> 下载器" }
         else { BAD "未在日志看到本次调用，链路可能中断" }
-        if ($recent -match 'DryRun skip launch') { OK "桥接脚本执行到启动前(已正确拦截真下载)" }
+        # 入参形态断言：真实点击必须是 cmdline 还原，而不是被拆碎后的 argv
+        if ($recent -match 'entry=raw-protocol\(cmdline\)') { OK "入参按原始命令行还原(拆碎形态可纠正)" }
+        elseif ($recent -match 'entry=raw-protocol\(single\)') { OK "入参为整串单参数形态" }
+        elseif ($recent -match 'entry=argv') { OK "入参为 argv 形态(命令行已切分)" }
+        elseif ($recent) { BAD "入参形态异常: 未识别协议串入口" }
+        # 关键正确性：url 与 title 必须原样还原，带空格/中文不能丢
+        if (($recent -match 'Url=https://example\.com/test\.m3u8\b') -and ($recent -match 'Title=__catcatch_test__')) { OK "url/title 原样还原" }
+        else { BAD "url/title 还原异常(被拆碎或丢字符)" }
+        # 真实点击形态：整条被 URL 编码(引号=%22、空格=%20)，必须能还原
+        if (($recent -match 'decoded=percent') -and ($recent -match 'Title=__catcatch_enc__')) { OK "URL 编码形态已还原(%22/%20)" }
+        else { BAD "URL 编码形态还原失败(真实点击就是这个形态)" }
+        if ($recent -match 'DryRun skip launch') { OK "执行到启动前(已正确拦截真下载)" }
         if ($recent) {
             Write-Host "         ---- 本次日志 ----" -ForegroundColor DarkGray
             $recent | ForEach-Object { Write-Host ("         " + $_) -ForegroundColor DarkGray }

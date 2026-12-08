@@ -1,17 +1,15 @@
 /target:winexe
 /optimize+
 /nologo
-/out:"_build\panel.exe"
-/win32icon:"app_icon.ico"
+/out:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\_build\panel.exe"
+/win32icon:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\app_icon.ico"
 /reference:System.dll
 /reference:System.Drawing.dll
 /reference:System.Windows.Forms.dll
-/resource:"scripts\deploy.ps1",res_deploy
-/resource:"scripts\test.ps1",res_test
-/resource:"scripts\upgrade.ps1",res_upgrade
-/resource:"scripts\uninstall.ps1",res_uninstall
-/resource:"scripts\catcatch_xyyx.ps1",res_bridge
-/resource:"scripts\URLProtocol.exe",res_proto
-/resource:"scripts\catcatch_launcher.exe",res_launcher
-/resource:"scripts\catcatch.ico",res_icon
-"Program.cs"
+/resource:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\scripts\deploy.ps1",res_deploy
+/resource:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\scripts\test.ps1",res_test
+/resource:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\scripts\upgrade.ps1",res_upgrade
+/resource:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\scripts\uninstall.ps1",res_uninstall
+/resource:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\scripts\catcatch_launcher.exe",res_launcher
+/resource:"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\scripts\catcatch.ico",res_icon
+"E:\CCHua\Downloads\Ai Work\Workbuddy\catcatch-csharp\Program.cs"

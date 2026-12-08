@@ -88,9 +88,14 @@ try {
         $reg = Get-ItemProperty -LiteralPath $regCmd -ErrorAction SilentlyContinue
         if (-not $reg) { $reg = Get-ItemProperty -LiteralPath 'Registry::HKEY_CLASSES_ROOT\catdl\shell\open\command' -ErrorAction SilentlyContinue }
         if ($reg) {
-            $t = [string]$reg.Target
-            if ($t -match '(?i)-File\s+"([^"]+)"') {
-                $depDir = Split-Path -Parent $Matches[1]
+            $depDir = $null
+            $d0 = [string]$reg.'(default)'
+            if ($d0 -match '^\s*"([^"]+)"') { $depDir = Split-Path -Parent $Matches[1] }
+            if (-not $depDir) {
+                $t = [string]$reg.Target
+                if ($t -match '(?i)-File\s+"([^"]+)"') { $depDir = Split-Path -Parent $Matches[1] }
+            }
+            if ($depDir) {
                 $depCfg = Join-Path $depDir 'downloader.path'
                 if (Test-Path -LiteralPath $depCfg) {
                     $saved = [System.IO.File]::ReadAllText($depCfg, [System.Text.Encoding]::UTF8).Trim()
@@ -137,14 +142,10 @@ try {
     if (-not (Test-Path -LiteralPath $targetDir)) { New-Item -Path $targetDir -ItemType Directory -Force | Out-Null }
     [void]$ctx.Add("部署目录: " + $targetDir)
 
-    # 核心文件：缺失即失败。可选文件（bat 双击入口、文档）：有则复制，无则跳过不算失败。
-    # GUI 部署包只含核心文件，4 个 bat 不是必须，避免误报"缺少源文件"。
+    # 部署目录只放"调用即所需"的最小集合：启动器 + 图标（downloader.path 单独写）。
+    # 四个操作脚本、bat 入口、文档全部留在面板 exe 内（运行时释放到 %TEMP%），不再往这里铺。
     $requiredFiles = @(
-        'catcatch_xyyx.ps1', 'deploy.ps1', 'uninstall.ps1', 'test.ps1', 'upgrade.ps1',
-        'URLProtocol.exe', 'catcatch_launcher.exe', 'catcatch.ico'
-    )
-    $optionalFiles = @(
-        '一键部署.bat', '一键卸载.bat', '一键测试.bat', '一键升级.bat'
+        'catcatch_launcher.exe', 'catcatch.ico'
     )
     $copied = 0
     foreach ($f in $requiredFiles) {
@@ -154,21 +155,6 @@ try {
         if ([System.IO.Path]::GetFullPath($s) -ieq [System.IO.Path]::GetFullPath($d)) { continue }
         try { Copy-Item -LiteralPath $s -Destination $d -Force; $copied++ }
         catch { [void]$reasons.Add("复制失败 " + $f + ": " + $_.Exception.Message) }
-    }
-    foreach ($f in $optionalFiles) {
-        $s = Join-Path $srcDir $f
-        if (-not (Test-Path -LiteralPath $s)) { continue }
-        $d = Join-Path $targetDir $f
-        if ([System.IO.Path]::GetFullPath($s) -ieq [System.IO.Path]::GetFullPath($d)) { continue }
-        try { Copy-Item -LiteralPath $s -Destination $d -Force; $copied++ }
-        catch { [void]$reasons.Add("复制失败 " + $f + ": " + $_.Exception.Message) }
-    }
-    $docSrc = Split-Path -Parent $srcDir
-    foreach ($doc in @('使用教程.md', '三步操作速查.md')) {
-        $s = Join-Path $docSrc $doc
-        if (Test-Path -LiteralPath $s) {
-            try { Copy-Item -LiteralPath $s -Destination (Join-Path $targetDir $doc) -Force } catch { }
-        }
     }
 
     $exeCfg = Join-Path $targetDir 'downloader.path'
@@ -187,11 +173,25 @@ try {
     if (-not $psExe) { throw "未找到 PowerShell。" }
     [void]$ctx.Add("PowerShell: " + $psExe)
 
-    $urlProto = Join-Path $targetDir 'URLProtocol.exe'
-    $wrapper  = Join-Path $targetDir 'catcatch_xyyx.ps1'
     $launcher = Join-Path $targetDir 'catcatch_launcher.exe'
-    if (-not (Test-Path -LiteralPath $urlProto)) { throw "复制后缺少 URLProtocol.exe。" }
-    if (-not (Test-Path -LiteralPath $wrapper))  { throw "复制后缺少桥接脚本。" }
+    if (-not (Test-Path -LiteralPath $launcher)) { throw "复制后缺少 catcatch_launcher.exe（唯一协议处理器，不可缺失）。" }
+
+    # 部署目录瘦身：旧链(中转+桥接脚本)与历史脚本副本全部就地清掉，只留调用所需文件
+    if ([System.IO.Path]::GetFullPath($srcDir) -ine [System.IO.Path]::GetFullPath($targetDir)) {
+        $stale = @(
+            'URLProtocol.exe', 'catcatch_xyyx.ps1',
+            'deploy.ps1', 'test.ps1', 'upgrade.ps1', 'uninstall.ps1',
+            '一键部署.bat', '一键测试.bat', '一键升级.bat', '一键卸载.bat',
+            '使用教程.md', '三步操作速查.md'
+        )
+        foreach ($old in $stale) {
+            $p = Join-Path $targetDir $old
+            if (Test-Path -LiteralPath $p) {
+                try { Remove-Item -LiteralPath $p -Force; Write-Host ("  已清除部署目录残留: " + $old) -ForegroundColor DarkGray }
+                catch { [void]$reasons.Add("清除残留失败 " + $old + ": " + $_.Exception.Message) }
+            }
+        }
+    }
 
     $proto = 'catdl'
     $base  = "HKCU:\Software\Classes\$proto"
@@ -199,13 +199,12 @@ try {
     New-Item -Path $cmdKey -Force | Out-Null
     Set-ItemProperty -Path $base -Name '(default)'    -Value "URL:$proto Protocol"
     Set-ItemProperty -Path $base -Name 'URL Protocol' -Value ''
-    Set-ItemProperty -Path $cmdKey -Name '(default)'  -Value ('"{0}" "%1"' -f $urlProto)
-    # Target 指向无窗口启动器，由它 CreateNoWindow 拉起桥接脚本，彻底杜绝 PowerShell 弹窗。
-    # 启动器缺失时回退旧方式（直连 powershell），保证兼容性。
-    if (Test-Path -LiteralPath $launcher) {
-        Set-ItemProperty -Path $cmdKey -Name 'Target' -Value ('"{0}" "{1}"' -f $launcher, $wrapper)
-    } else {
-        Set-ItemProperty -Path $cmdKey -Name 'Target' -Value ('"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $psExe, $wrapper)
+    # 默认值 = 系统真正调用的处理器：启动器自己解析整条协议串，无中转进程
+    Set-ItemProperty -Path $cmdKey -Name '(default)' -Value ('"{0}" "%1"' -f $launcher)
+    # 旧链遗留的 Target 一并清掉：现在没有任何调用依赖它
+    if ($null -ne (Get-ItemProperty -Path $cmdKey -ErrorAction SilentlyContinue).Target) {
+        Remove-ItemProperty -Path $cmdKey -Name 'Target' -Force -ErrorAction SilentlyContinue
+        Write-Host "  已清除旧链注册表项: Target" -ForegroundColor DarkGray
     }
 
     Write-Host "部署明细:"
@@ -218,11 +217,17 @@ try {
     # 校验注册结果
     $check = Get-ItemProperty -Path $cmdKey -ErrorAction SilentlyContinue
     if (-not $check) { [void]$reasons.Add("注册表写入后读取失败") }
-    elseif ([string]$check.Target -notmatch [regex]::Escape($wrapper)) { [void]$reasons.Add("注册表 Target 未指向部署脚本") }
+    elseif ([string]$check.'(default)' -notmatch [regex]::Escape($launcher)) { [void]$reasons.Add("注册表默认值未指向启动器") }
 
     Write-Host "`n--- 部署后自检 ---" -ForegroundColor Cyan
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $targetDir 'test.ps1') -PanelMode
-    if ($LASTEXITCODE -ne 0) { [void]$reasons.Add("部署后自检未通过 (test.ps1 退出码 $LASTEXITCODE)") }
+    # 自检脚本不落在部署目录，直接跑本脚本身边的副本（面板运行时即 %TEMP% 里的释放副本）
+    $selfTest = Join-Path $srcDir 'test.ps1'
+    if (Test-Path -LiteralPath $selfTest) {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File $selfTest -PanelMode
+        if ($LASTEXITCODE -ne 0) { [void]$reasons.Add("部署后自检未通过 (test.ps1 退出码 $LASTEXITCODE)") }
+    } else {
+        [void]$reasons.Add("缺少源文件: test.ps1（无法自检）")
+    }
 
     if ($reasons.Count -eq 0) { Write-Result $true; exit 0 }
     else { Write-Result $false; exit 1 }

@@ -125,7 +125,7 @@ namespace CatcatchPanel
     class MainForm : Form
     {
         // 版本号：每次修改应用后递增（0.0.1 -> 0.0.2 -> 0.0.3 ...）
-        private const string VERSION = "0.0.10";
+        private const string VERSION = "0.0.11";
 
         private TextBox logBox;
         private Label statusLabel;
@@ -242,14 +242,15 @@ namespace CatcatchPanel
                 "   catdl:\"${url}\" \"${referer}\" \"${clipboard|exists:'*','${title}'|replaceAll:'\\\\','_'|replaceAll:'/','_'|filter:'_'}\"\r\n" +
                 "4. 升级时用「一键升级」，卸载时用「一键卸载」。\r\n\r\n" +
                 "【功能介绍】\r\n" +
-                "· 一键部署：复制脚本、写 downloader.path、注册 catdl 协议、自检。\r\n" +
+                "· 一键部署：投放启动器 + 图标、写 downloader.path、注册 catdl 协议、自检。\r\n" +
                 "· 一键测试：检查协议/依赖/调用链，DryRun 不真下载。\r\n" +
-                "· 一键升级：同步新版脚本到已部署副本并自检。\r\n" +
-                "· 一键卸载：清理协议注册表、部署脚本、临时文件。\r\n" +
-                "· 猫抓真实调用经无窗口启动器后台执行，托盘气泡提示成功/失败。\r\n\r\n" +
+                "· 一键升级：替换部署目录的启动器并自检（升级只动 1 个文件）。\r\n" +
+                "· 一键卸载：清理协议注册表、AUMID、部署目录、临时文件。\r\n" +
+                "· 猫抓真实调用经 catdl 协议直达原生启动器（无中转、无窗口），结果用系统通知提示 3 秒。\r\n\r\n" +
                 "【注意事项】\r\n" +
                 "· 本程序单一 exe 自包含全部脚本，解压后双击即可，无需安装、无需配置包。\r\n" +
-                "· 部署目录（默认 E:\\Program Files\\M3U8\\catcatch）由程序自动创建维护，请勿手动删除。\r\n" +
+                "· 部署目录（默认 E:\\Program Files\\M3U8\\catcatch）只放调用所需文件：catcatch_launcher.exe、catcatch.ico、downloader.path，由程序自动维护。\r\n" +
+                "· 四个操作脚本都在本 exe 内，运行时才会释放到 %TEMP%，部署目录不再铺脚本。\r\n" +
                 "· 失败日志为部署目录 catcatch_调用失败.log（累积追加）；调用日志在 %TEMP%\\catcatch_xyyx.log。\r\n" +
                 "· 操作通过 PowerShell 执行，首次运行可能被安全软件提示，请允许。\r\n" +
                 "· 卸载会删除 catdl 协议和部署目录，请确认不再需要后再操作。\r\n\r\n" +
@@ -328,7 +329,7 @@ namespace CatcatchPanel
                 {
                     ProcessStartInfo psi = new ProcessStartInfo();
                     psi.FileName = ps;
-                    // test.ps1 加 -PanelMode：走无弹窗的桥接直调分支，不提权弹 PowerShell 窗口
+                    // test.ps1 加 -PanelMode：面板内调用保持静默（脚本已无弹窗，参数仅为兼容保留）
                     string extra = (op.Script == "test.ps1") ? " -PanelMode" : "";
                     psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + path + "\"" + extra;
                     psi.RedirectStandardOutput = true;
@@ -378,8 +379,8 @@ namespace CatcatchPanel
         }
 
         // 内嵌脚本资源 -> 文件名映射（编译时用 /resource 嵌入，逻辑名不含点号更安全）
-        private static readonly string[] RES_KEYS = { "res_deploy", "res_test", "res_upgrade", "res_uninstall", "res_bridge", "res_proto", "res_launcher", "res_icon" };
-        private static readonly string[] RES_FILES = { "deploy.ps1", "test.ps1", "upgrade.ps1", "uninstall.ps1", "catcatch_xyyx.ps1", "URLProtocol.exe", "catcatch_launcher.exe", "catcatch.ico" };
+        private static readonly string[] RES_KEYS = { "res_deploy", "res_test", "res_upgrade", "res_uninstall", "res_launcher", "res_icon" };
+        private static readonly string[] RES_FILES = { "deploy.ps1", "test.ps1", "upgrade.ps1", "uninstall.ps1", "catcatch_launcher.exe", "catcatch.ico" };
 
         // 脚本目录：一律用 exe 内嵌脚本释放到 %TEMP%，完全不依赖外部文件/注册表。
         // 每次启动都按资源覆盖释放，保证脚本始终是 exe 自带的权威版本。
