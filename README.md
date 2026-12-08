@@ -18,7 +18,7 @@ M3U8 批量下载器（逍遥一仙版）:https://www.52pojie.cn/thread-1631141-
 - **一键卸载**：清理协议注册表、AUMID、部署目录与临时文件。
 - **部署目录只留调用所需**：就 3 个文件（启动器 / 图标 / downloader.path），四个操作脚本全部内嵌在面板 exe 里，运行时才释放到 `%TEMP%`。
 - **真实调用静默化**：猫抓 → `catdl:` → 原生启动器（无中转进程、无窗口）→ HTTP 推送下载器。
-- **系统通知**：调用结果弹 WinRT 原生 Toast，精确停留 3 秒后主动收起；失败时写部署目录 `catcatch_调用失败.log`。
+- **系统通知**：成功提示是**白底自绘浮窗**（宽度按文字自适应），淡入 200ms → 停留 3 秒 → 淡出 320ms，不抢焦点、点击即收；失败提示仍用 WinRT 通知（留在通知中心可回看），并写部署目录 `catcatch_调用失败.log`。
 - **分片忽略失败**：脚本拉起下载器时自动开启下载器的「分片忽略失败」开关，单个分片失败不阻断整个任务。
 - **极小体积**：exe 约 131 KB，依赖系统自带 .NET Framework 4.0 + PowerShell 5.1，无需 Python/Qt。
 
@@ -69,7 +69,7 @@ M3U8 批量下载器  (127.0.0.1:8787~8790 内置 HTTP 接口)
 - **端口探测与缓存**：8787~8790 并发探测（150ms 窗口，连上后留 40ms 让更低端口落定）；命中端口写入部署目录 `port.cache`，下次先用 `/info` 校验缓存端口（必须含 `ver` 字段）再直连，省掉一次探测。缓存失效或被别的程序占用只会退回慢路径，不会导致调用失败。
 - **分片忽略失败**：新拉起下载器时推送 `#NFAIL,1`（配置命令，不产生任务）；下载器已在运行时不推送，保留用户手动设置。
 - **文件名**：取猫抓传入的标题，清洗 `\/:*?"<>|,` 等非法字符，空则回退时间戳。
-- **通知**：使用 WinRT 原生 Toast（`Windows.UI.Notifications`，通过反射调用，兼容 .NET Framework）。Windows 11 会把 `NotifyIcon.ShowBalloonTip` 转成系统 Toast 并忽略其 timeout 参数，因此改用 `Show()` + 定时 `Hide()` 精确控制为 3 秒；WinRT 不可用的老系统回退到 NotifyIcon。
+- **通知**：成功走自绘浮窗（`ToastCard`，无焦点置顶、`WS_EX_NOACTIVATE`，淡入 200ms → 停留 3 秒 → 淡出 320ms，点一下提前收），原因：WinRT 横幅由通知中心托管，只有 `Show()`/`Hide()`，`Hide()` 是硬切、没有淡出 API。失败仍用 WinRT Toast（留在通知中心便于回看）；WinRT 不可用的老系统回退 NotifyIcon 气泡。
 - **AUMID**：显式注册 `CatCatch.XiaoyaoYixian.Bridge`（DisplayName=猫抓调用M3U8批量下载器，IconUri=部署目录\catcatch.ico），写注册表前先比对，值没变不落盘。
 - **失败日志**：部署目录 `catcatch_调用失败.log`，单文件累积、时间戳分隔、原因自动补全建议；调用日志在 `%TEMP%\catcatch_xyyx.log`（UTF-8，新建时带 BOM）。
 - **下载器选择**：`downloader.path` 优先；缺失时扫描 `M3U8*.exe`，按 exe 文件版本（FileVersion）数值最高挑选，而非修改时间。

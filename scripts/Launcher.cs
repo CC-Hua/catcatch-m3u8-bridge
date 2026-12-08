@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -60,6 +61,9 @@ namespace CatcatchLauncher
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr GetCommandLineW();
 
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDPIAware();
+
         // exe 路径之后的原始命令行文本（未做 argv 拆分）。
         // 真实点击时系统按 "%1" 做字面替换，argv 会被拆成多段(标题里的空格、结尾多余引号都会走样)，
         // 只有拿到原始文本才能按猫抓模板的引号规则精确还原 url / referer / title。
@@ -116,6 +120,16 @@ namespace CatcatchLauncher
                 Log("TEST 目标: " + Downloader);
                 Log("TEST 参数: Url=" + Url + " ; Title=" + Title + " (Referer 忽略)");
                 return 0;
+            }
+            // 调试用：只弹一次成功通知（自绘浮窗），不碰下载器
+            foreach (string a in args)
+            {
+                if (string.Equals(a, "-ToastTest", StringComparison.OrdinalIgnoreCase))
+                {
+                    Log("ToastTest: 仅弹通知，不推送");
+                    Finish(0, "", false, false);
+                    return 0;
+                }
             }
             if (string.IsNullOrWhiteSpace(Url))
             {
@@ -623,8 +637,249 @@ namespace CatcatchLauncher
             string title = fail ? (AppTitle + " - 调用失败") : AppTitle;
             string text = fail ? ExpandReason(why) : "调用成功，任务已推送到下载器";
             if (fail) WriteCallFailLog(why);
-            // 优先 WinRT Toast(可精确控制停留时长)；老系统/失败时回退托盘气泡
-            if (!Toast(title, text, fail)) Balloon(fail, text);
+            // 成功：自绘浮窗，可做淡入/淡出；失败：WinRT Toast，留在通知中心便于回看
+            if (fail)
+            {
+                if (!Toast(title, text, true)) Balloon(true, text);
+            }
+            else if (!FloatToast(title, text))
+            {
+                if (!Toast(title, text, false)) Balloon(false, text);
+            }
+        }
+
+        // ---------- 成功提示：自绘浮窗（淡入 → 停留 → 淡出）----------
+        // WinRT 的横幅由通知中心托管，应用只有 Show/Hide，Hide 是立即移除、没有淡出，
+        // 想要渐变只能自己画：无边框置顶、不抢焦点、右下角淡入、停留 3 秒、再淡出。
+        const int HoldMs = 3000;
+        const int FadeInMs = 200;
+        const int FadeOutMs = 320;
+
+        static bool FloatToast(string title, string text)
+        {
+            bool ok = false;
+            Thread th = new Thread(delegate ()
+            {
+                try
+                {
+                    using (ToastCard card = new ToastCard(title, text, IconFile))
+                    {
+                        ok = card.Play();
+                    }
+                }
+                catch (Exception ex) { Log("float toast error: " + ex.Message); ok = false; }
+            });
+            th.IsBackground = true;
+            try { th.SetApartmentState(ApartmentState.STA); } catch { }
+            th.Start();
+            th.Join();      // 阻塞到动画结束，保证进程不等动画播完就退出
+            return ok;
+        }
+
+        // 无焦点、无边框、右下角的小卡片。不激活窗口，所以不会打断你在浏览器里的操作。
+        sealed class ToastCard : Form
+        {
+            readonly float scale;
+            volatile bool dismiss;
+            readonly Font fTitle;
+            readonly Font fBody;
+            readonly Color cardBg = Color.White;
+            readonly Color cardBorder = Color.FromArgb(214, 214, 214);
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE：不抢焦点
+                    cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW：不进 Alt+Tab
+                    return cp;
+                }
+            }
+
+            int S(int v) { return (int)Math.Round(v * scale); }
+
+            public ToastCard(string title, string body, string iconPath)
+            {
+                try { SetProcessDPIAware(); } catch { }
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = Math.Max(1f, g.DpiX / 96f);
+
+                int pad = S(14), iconSz = S(26), gap = S(10);
+                fTitle = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold, GraphicsUnit.Point);
+                fBody = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+
+                string t = title ?? "";
+                string b = body ?? "";
+
+                // 宽度自适应：先按单行量出标题与正文所需宽度，取较大者；超过上限才换行
+                TextFormatFlags oneLine = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+                int titleW = TextRenderer.MeasureText(t, fTitle, new Size(int.MaxValue, S(60)), oneLine).Width;
+                int bodyW = TextRenderer.MeasureText(b, fBody, new Size(int.MaxValue, S(60)), oneLine).Width;
+                int contentW = Math.Max(titleW, bodyW) + S(2);
+                int chromeW = pad + iconSz + gap + pad;          // 图标与左右内边距
+                int maxW = S(430);
+                int width = Math.Min(chromeW + contentW, maxW);
+                if (width < S(180)) width = S(180);              // 防止极短文本卡片过窄
+
+                int textW = width - chromeW;
+                int titleH = S(20);
+                Size bs = TextRenderer.MeasureText(b, fBody, new Size(textW, S(400)),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+                int bodyH = Math.Max(S(18), bs.Height);
+                int height = pad + titleH + S(5) + bodyH + pad;
+
+                SuspendLayout();
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                ShowInTaskbar = false;
+                TopMost = true;
+                AutoScaleMode = AutoScaleMode.None;
+                BackColor = cardBg;
+                DoubleBuffered = true;
+                Size = new Size(width, height);
+                Text = AppTitle;
+
+                int x = pad;
+                if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
+                {
+                    PictureBox pic = new PictureBox();
+                    pic.Size = new Size(iconSz, iconSz);
+                    pic.Location = new Point(pad, pad + S(2));
+                    pic.SizeMode = PictureBoxSizeMode.StretchImage;
+                    Image ico = LoadIcoBest(iconPath, iconSz);
+                    if (ico != null) pic.Image = ico;
+                    pic.BackColor = Color.Transparent;
+                    pic.MouseClick += delegate { dismiss = true; };
+                    Controls.Add(pic);
+                    x = pad + iconSz + gap;
+                }
+
+                Label lblTitle = new Label();
+                lblTitle.Text = t;
+                lblTitle.Font = fTitle;
+                lblTitle.ForeColor = Color.FromArgb(28, 28, 28);
+                lblTitle.BackColor = Color.Transparent;
+                lblTitle.AutoSize = false;
+                lblTitle.AutoEllipsis = true;
+                lblTitle.UseCompatibleTextRendering = false;
+                lblTitle.Bounds = new Rectangle(x, pad, width - x - pad, titleH);
+                lblTitle.MouseClick += delegate { dismiss = true; };
+                Controls.Add(lblTitle);
+
+                Label lblBody = new Label();
+                lblBody.Text = b;
+                lblBody.Font = fBody;
+                lblBody.ForeColor = Color.FromArgb(96, 96, 96);
+                lblBody.BackColor = Color.Transparent;
+                lblBody.AutoSize = false;
+                lblBody.UseCompatibleTextRendering = false;
+                lblBody.Bounds = new Rectangle(x, pad + titleH + S(5), width - x - pad, bodyH);
+                lblBody.MouseClick += delegate { dismiss = true; };
+                Controls.Add(lblBody);
+
+                MouseClick += delegate { dismiss = true; };
+                ResumeLayout(false);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                // 圆角裁切 + 细边框
+                int r = S(10);
+                using (GraphicsPath path = RoundRect(ClientRectangle, r))
+                {
+                    Region = new Region(path);
+                    using (Pen pen = new Pen(cardBorder))
+                    {
+                        Rectangle rc = ClientRectangle;
+                        rc.Width -= 1; rc.Height -= 1;
+                        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        using (GraphicsPath bp = RoundRect(rc, r)) e.Graphics.DrawPath(pen, bp);
+                    }
+                }
+            }
+
+            // .NET 的 Icon.ToBitmap() 对"PNG 压缩帧"的 ico 会画成噪点（本项目图标正是这种），
+            // 所以自己按 ICONDIR 找最接近目标尺寸的帧，再从偏移处直接解码 PNG。
+            static Image LoadIcoBest(string path, int target)
+            {
+                try
+                {
+                    byte[] all = File.ReadAllBytes(path);
+                    if (all.Length < 6 || all[0] != 0 || all[1] != 0 || all[2] != 1) return null;
+                    int count = BitConverter.ToUInt16(all, 4);
+                    int bestOff = -1, bestLen = 0, bestDiff = int.MaxValue;
+                    for (int i = 0; i < count; i++)
+                    {
+                        int o = 6 + i * 16;
+                        if (o + 16 > all.Length) break;
+                        int w = all[o] == 0 ? 256 : all[o];
+                        int size = (int)BitConverter.ToUInt32(all, o + 8);
+                        int off = (int)BitConverter.ToUInt32(all, o + 12);
+                        if (size <= 0 || off <= 0 || off + size > all.Length) continue;
+                        if (all[off] != 0x89 || all[off + 1] != 0x50) continue;   // 只要 PNG 帧
+                        int diff = Math.Abs(w - target);
+                        if (diff < bestDiff) { bestDiff = diff; bestOff = off; bestLen = size; }
+                    }
+                    if (bestOff < 0) return null;
+                    using (MemoryStream ms = new MemoryStream(all, bestOff, bestLen))
+                    using (Image raw = Image.FromStream(ms))
+                        return new Bitmap(raw);
+                }
+                catch { return null; }
+            }
+
+            static GraphicsPath RoundRect(Rectangle rc, int r)            {
+                GraphicsPath p = new GraphicsPath();
+                int d = r * 2;
+                p.AddArc(rc.X, rc.Y, d, d, 180, 90);
+                p.AddArc(rc.Right - d, rc.Y, d, d, 270, 90);
+                p.AddArc(rc.Right - d, rc.Bottom - d, d, d, 0, 90);
+                p.AddArc(rc.X, rc.Bottom - d, d, d, 90, 90);
+                p.CloseFigure();
+                return p;
+            }
+
+            void Animate(double from, double to, int ms)
+            {
+                const int step = 15;
+                int n = Math.Max(1, ms / step);
+                for (int i = 1; i <= n; i++)
+                {
+                    if (IsDisposed) return;
+                    try { Opacity = from + (to - from) * i / n; } catch { return; }
+                    try { Application.DoEvents(); } catch { }
+                    Thread.Sleep(step);
+                }
+            }
+
+            public bool Play()
+            {
+                Opacity = 0;
+                Show();
+                try
+                {
+                    Screen scr = Screen.FromPoint(Cursor.Position);
+                    Rectangle wa = scr.WorkingArea;
+                    Location = new Point(wa.Right - Width - S(16), wa.Bottom - Height - S(16));
+                }
+                catch { }
+
+                Animate(0.0, 1.0, FadeInMs);
+
+                Stopwatch sw = Stopwatch.StartNew();
+                while (!dismiss && sw.ElapsedMilliseconds < HoldMs)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(15);
+                }
+
+                Animate(1.0, 0.0, FadeOutMs);
+                Log(string.Format("float toast shown, held {0}ms (fade {1}/{2}ms)", sw.ElapsedMilliseconds, FadeInMs, FadeOutMs));
+                return true;
+            }
         }
 
         // WinRT 原生 Toast + 主动 Hide：
