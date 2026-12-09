@@ -615,7 +615,9 @@ namespace CatcatchLauncher
         // 光有监听不够，还要确认是下载器(返回 /info 带 ver 字段)
         static bool IsDownloader(int port)
         {
-            string body = HttpGet("http://127.0.0.1:" + port + "/info", 2000);
+            // 本地下载器 /info 正常是毫秒级；连接上限另有 ConnectWaitMs 兜着，
+            // 这里的 800ms 只限制"连上了却迟迟不回话"的情况。
+            string body = HttpGet("http://127.0.0.1:" + port + "/info", 800);
             return body != null && Regex.IsMatch(body, "\"ver\"\\s*:");
         }
 
@@ -638,21 +640,31 @@ namespace CatcatchLauncher
         // 任何异常/非 200 都回退原来的 HttpWebRequest 实现，行为不会比原来差。
         static string HttpGet(string url, int timeout)
         {
-            string body = HttpRaw(url, "GET", null, timeout);
+            bool retryable;
+            string body = HttpRaw(url, "GET", null, timeout, out retryable);
             if (body != null) return body;
+            if (!retryable) return null;      // 连不上/不回话：换 HttpClient 也是一样，别白等第二次
             return HttpGetViaWebRequest(url, timeout);
         }
 
         static string HttpPost(string url, string body, int timeout)
         {
-            string resp = HttpRaw(url, "POST", body, timeout);
+            bool retryable;
+            string resp = HttpRaw(url, "POST", body, timeout, out retryable);
             if (resp != null) return resp;
+            if (!retryable) return null;
             return HttpPostViaWebRequest(url, body, timeout);
         }
 
-        // 裸 socket 请求；成功返回响应正文，失败返回 null（交给调用方回退）
-        static string HttpRaw(string url, string method, string form, int timeout)
+        // 连本地端口最多等这么久。正常下载器 accept 是毫秒级；而有些机器上连"没人监听"的
+        // 本地端口要 ~2 秒才回 RST（实测 2029~2057ms），这个上限就是把那种白等切掉。
+        const int ConnectWaitMs = 400;
+
+        // 裸 socket 请求；成功返回正文。retryable=true 表示"收到了响应但没解析好"，
+        // 值得用 HttpWebRequest 再试一次；连不上/超时/非 200 都不值得重试。
+        static string HttpRaw(string url, string method, string form, int timeout, out bool retryable)
         {
+            retryable = false;
             try
             {
                 Uri u;
@@ -676,7 +688,8 @@ namespace CatcatchLauncher
                 using (var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
                 {
                     IAsyncResult ar = s.BeginConnect(u.Host, u.Port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(timeout)) { try { s.Close(); } catch { } return null; }
+                    int waitMs = timeout < ConnectWaitMs ? timeout : ConnectWaitMs;
+                    if (!ar.AsyncWaitHandle.WaitOne(waitMs)) { try { s.Close(); } catch { } return null; }
                     s.EndConnect(ar);
                     s.ReceiveTimeout = timeout;
                     s.SendTimeout = timeout;
@@ -694,16 +707,20 @@ namespace CatcatchLauncher
                 int split = -1;
                 for (int i = 0; i + 3 < all.Length; i++)
                     if (all[i] == 13 && all[i + 1] == 10 && all[i + 2] == 13 && all[i + 3] == 10) { split = i; break; }
-                if (split < 0) return null;
+                if (split < 0) { retryable = true; return null; }        // 有响应但不成形，让 HttpWebRequest 再试
 
                 string headers = Encoding.ASCII.GetString(all, 0, split);
                 string[] firstLine = headers.Split('\r');
-                if (firstLine.Length == 0 || firstLine[0].IndexOf(" 200") < 0) return null;   // 非 200 交给回退实现
+                if (firstLine.Length == 0 || firstLine[0].IndexOf(" 200") < 0) return null;   // 非 200 重试也没用
 
                 int start = split + 4;
                 int len = all.Length - start;
                 if (Regex.IsMatch(headers, "(?i)transfer-encoding:\\s*chunked"))
-                    return DecodeChunked(all, start, len);
+                {
+                    string de = DecodeChunked(all, start, len);
+                    if (de == null) retryable = true;
+                    return de;
+                }
                 return Encoding.UTF8.GetString(all, start, len);
             }
             catch { return null; }
@@ -722,7 +739,7 @@ namespace CatcatchLauncher
                 int semi = sizeLine.IndexOf(';');
                 if (semi >= 0) sizeLine = sizeLine.Substring(0, semi).Trim();
                 int size;
-                if (!int.TryParse(sizeLine, System.Globalization.NumberStyles.HexNumber, null, out size)) break;
+                if (!int.TryParse(sizeLine, System.Globalization.NumberStyles.HexNumber, null, out size)) return null;
                 i = lineEnd + 2;
                 if (size <= 0) break;
                 if (i + size > end) size = end - i;
