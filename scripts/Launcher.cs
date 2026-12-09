@@ -34,6 +34,12 @@ namespace CatcatchLauncher
         const string AppTitle = "猫抓调用M3U8批量下载器";
         const int PortFrom = 8787;
         const int PortTo = 8790;
+        // 端口探测窗口：本机回环 connect 成功/失败都是毫秒级，60ms 足够。
+        // 原来 150ms 纯属空等，冷启动每次判定都要白付这笔时间。
+        const int ProbeWindowMs = 60;
+        // 等下载器把 HTTP 端口起来时的轮询间隔（原为 200ms，判定粒度过粗）
+        const int BootPollMs = 40;
+        const int BootDeadlineMs = 20000;
         const int MutexWaitMs = 5000;
 
         static string DeployDir;
@@ -352,45 +358,78 @@ namespace CatcatchLauncher
             PortCache = Path.Combine(DeployDir, "port.cache");
             ExeDir = DeployDir;
 
+            string saved = "";
             string cfg = Path.Combine(DeployDir, "downloader.path");
             if (File.Exists(cfg))
             {
+                try { saved = File.ReadAllText(cfg, Encoding.UTF8).Trim(); }
+                catch { saved = ""; }
+            }
+            string start = "";
+            if (saved.Length > 0)
+            {
+                try { start = Path.GetDirectoryName(saved); } catch { start = ""; }
+            }
+            if (string.IsNullOrEmpty(start) || !Directory.Exists(start)) start = DeployDir;
+
+            // 选下载器：先认目录里的 M3U8.exe，没有再取其中最新的 M3U8*.exe；
+            // downloader.path 只当"目录线索 + 兜底"，换新版后无需重新部署。
+            string usedDir;
+            Downloader = PickDownloader(start, out usedDir);
+            if (!string.IsNullOrEmpty(Downloader))
+            {
+                ExeDir = usedDir;
+                Log("downloader: " + Downloader);
+            }
+            else if (saved.Length > 0 && File.Exists(saved))
+            {
+                Downloader = saved;
+                ExeDir = Path.GetDirectoryName(saved);
+                Log("downloader: " + Downloader + " (downloader.path)");
+            }
+            else
+            {
+                Downloader = Path.Combine(ExeDir, "M3U8.exe");
+                Log("downloader: " + Downloader + " (默认名，可能不存在)");
+            }
+        }
+
+        // 目录里挑下载器：M3U8.exe 优先；否则最新的 M3U8*.exe（修改时间最新，同时间比版本号）
+        static string PickDownloader(string startDir, out string usedDir)
+        {
+            usedDir = startDir;
+            string probe = startDir;
+            for (int i = 0; i < 4 && !string.IsNullOrEmpty(probe); i++)
+            {
+                string plain = Path.Combine(probe, "M3U8.exe");
+                if (File.Exists(plain))
+                {
+                    usedDir = probe;
+                    Log("pick: M3U8.exe");
+                    return plain;
+                }
+                string best = null;
+                DateTime bestTime = DateTime.MinValue;
+                long bestKey = -1;
                 try
                 {
-                    string saved = File.ReadAllText(cfg, Encoding.UTF8).Trim();
-                    if (saved.Length > 0 && File.Exists(saved))
+                    foreach (string f in Directory.GetFiles(probe, "M3U8*.exe"))
                     {
-                        Downloader = saved;
-                        ExeDir = Path.GetDirectoryName(saved);
+                        DateTime t = File.GetLastWriteTime(f);
+                        long k = VersionKey(f);
+                        if (t > bestTime || (t == bestTime && k > bestKey)) { best = f; bestTime = t; bestKey = k; }
                     }
                 }
                 catch { }
-            }
-
-            if (string.IsNullOrEmpty(Downloader))
-            {
-                // 与 deploy.ps1 一致：按 exe 文件版本数值最高挑选，再比修改时间
-                string probe = DeployDir;
-                for (int i = 0; i < 3 && !string.IsNullOrEmpty(probe); i++)
+                if (best != null)
                 {
-                    string best = null;
-                    long bestKey = -1;
-                    DateTime bestTime = DateTime.MinValue;
-                    try
-                    {
-                        foreach (string f in Directory.GetFiles(probe, "M3U8*.exe"))
-                        {
-                            long k = VersionKey(f);
-                            DateTime t = File.GetLastWriteTime(f);
-                            if (k > bestKey || (k == bestKey && t > bestTime)) { best = f; bestKey = k; bestTime = t; }
-                        }
-                    }
-                    catch { }
-                    if (best != null) { Downloader = best; ExeDir = probe; break; }
-                    probe = Path.GetDirectoryName(probe);
+                    usedDir = probe;
+                    Log("pick: newest " + Path.GetFileName(best) + " (" + bestTime.ToString("yyyy-MM-dd HH:mm") + ")");
+                    return best;
                 }
+                try { probe = Path.GetDirectoryName(probe); } catch { probe = null; }
             }
-            if (string.IsNullOrEmpty(Downloader)) Downloader = Path.Combine(ExeDir, "M3U8 V1.4.8 0508.exe");
+            return null;
         }
 
         static long VersionKey(string path)
@@ -433,15 +472,18 @@ namespace CatcatchLauncher
             if (port == 0)
             {
                 Log("downloader not running, starting it...");
+                var boot = Stopwatch.StartNew();
                 try
                 {
                     Process.Start(new ProcessStartInfo(Downloader) { WorkingDirectory = ExeDir, UseShellExecute = true });
                 }
                 catch (Exception ex) { Log("start error: " + ex.Message); }
 
-                for (int i = 0; i < 50; i++)
+                // 细粒度轮询：每 BootPollMs 判一次，探测窗口已收到 60ms，
+                // 单次判定最坏 ~100ms（原为 200ms 睡眠 + 150ms 窗口 ≈ 350ms）。
+                while (boot.ElapsedMilliseconds < BootDeadlineMs)
                 {
-                    Thread.Sleep(200);
+                    Thread.Sleep(BootPollMs);
                     port = FindPort();
                     if (port > 0) break;
                 }
@@ -451,7 +493,7 @@ namespace CatcatchLauncher
                     GateCode = 1; GateWhy = "下载器已启动但 HTTP 接口不可用"; GateFail = true;
                     return;
                 }
-                Log("downloader ready on port " + port);
+                Log("downloader ready on port " + port + " in " + boot.ElapsedMilliseconds + "ms");
                 EnableIgnoreFailed(port);
             }
             else
@@ -497,8 +539,8 @@ namespace CatcatchLauncher
 
         static string Base(int port) { return "http://127.0.0.1:" + port + "/"; }
 
-        // 8787~8790 并发探测，共用 150ms 窗口；连上后留 40ms 让更低端口落定。
-        // 常见情形是下载器已在跑：先试上次成功的端口，命中就跳过大窗口探测(省 40~150ms)。
+        // 8787~8790 并发探测，共用 ProbeWindowMs 窗口；连上后留 40ms 让更低端口落定。
+        // 常见情形是下载器已在跑：先试上次成功的端口，命中就跳过大窗口探测(省 40~60ms)。
         static int FindPort()
         {
             int cached = ReadCachedPort();
@@ -527,7 +569,7 @@ namespace CatcatchLauncher
             var open = new List<int>();
             var watch = Stopwatch.StartNew();
             long firstAt = -1;
-            while (watch.ElapsedMilliseconds < 150)
+            while (watch.ElapsedMilliseconds < ProbeWindowMs)
             {
                 foreach (var kv in socks)
                     if (!open.Contains(kv.Key) && kv.Value.Connected) open.Add(kv.Key);
@@ -590,7 +632,107 @@ namespace CatcatchLauncher
             return req;
         }
 
+        // ---------- HTTP ----------
+        // 优先裸 socket：.NET 的 HttpWebRequest 首次创建就要 460~620ms（WebRequest.Create 内部
+        // 初始化整条 HTTP 栈），而本地回环一个请求真实只需几毫秒。这里自己发 HTTP/1.0 请求，
+        // 任何异常/非 200 都回退原来的 HttpWebRequest 实现，行为不会比原来差。
         static string HttpGet(string url, int timeout)
+        {
+            string body = HttpRaw(url, "GET", null, timeout);
+            if (body != null) return body;
+            return HttpGetViaWebRequest(url, timeout);
+        }
+
+        static string HttpPost(string url, string body, int timeout)
+        {
+            string resp = HttpRaw(url, "POST", body, timeout);
+            if (resp != null) return resp;
+            return HttpPostViaWebRequest(url, body, timeout);
+        }
+
+        // 裸 socket 请求；成功返回响应正文，失败返回 null（交给调用方回退）
+        static string HttpRaw(string url, string method, string form, int timeout)
+        {
+            try
+            {
+                Uri u;
+                if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return null;
+                if (u.Scheme != "http") return null;
+
+                byte[] payload = (form == null) ? new byte[0] : Encoding.UTF8.GetBytes(form);
+                var head = new StringBuilder();
+                head.Append(method).Append(' ').Append(u.PathAndQuery).Append(" HTTP/1.0\r\n");
+                head.Append("Host: ").Append(u.Host).Append(':').Append(u.Port).Append("\r\n");
+                head.Append("Connection: close\r\n");
+                head.Append("User-Agent: catcatch/1.0\r\n");
+                if (form != null)
+                {
+                    head.Append("Content-Type: application/x-www-form-urlencoded\r\n");
+                    head.Append("Content-Length: ").Append(payload.Length).Append("\r\n");
+                }
+                head.Append("\r\n");
+
+                var ms = new MemoryStream();
+                using (var s = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    IAsyncResult ar = s.BeginConnect(u.Host, u.Port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(timeout)) { try { s.Close(); } catch { } return null; }
+                    s.EndConnect(ar);
+                    s.ReceiveTimeout = timeout;
+                    s.SendTimeout = timeout;
+
+                    s.Send(Encoding.ASCII.GetBytes(head.ToString()));
+                    if (payload.Length > 0) s.Send(payload);
+
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = s.Receive(buf)) > 0) ms.Write(buf, 0, n);
+                }
+
+                byte[] all = ms.ToArray();
+                if (all.Length == 0) return null;
+                int split = -1;
+                for (int i = 0; i + 3 < all.Length; i++)
+                    if (all[i] == 13 && all[i + 1] == 10 && all[i + 2] == 13 && all[i + 3] == 10) { split = i; break; }
+                if (split < 0) return null;
+
+                string headers = Encoding.ASCII.GetString(all, 0, split);
+                string[] firstLine = headers.Split('\r');
+                if (firstLine.Length == 0 || firstLine[0].IndexOf(" 200") < 0) return null;   // 非 200 交给回退实现
+
+                int start = split + 4;
+                int len = all.Length - start;
+                if (Regex.IsMatch(headers, "(?i)transfer-encoding:\\s*chunked"))
+                    return DecodeChunked(all, start, len);
+                return Encoding.UTF8.GetString(all, start, len);
+            }
+            catch { return null; }
+        }
+
+        static string DecodeChunked(byte[] data, int start, int len)
+        {
+            var outp = new MemoryStream();
+            int i = start;
+            int end = start + len;
+            while (i < end)
+            {
+                int lineEnd = i;
+                while (lineEnd + 1 < end && !(data[lineEnd] == 13 && data[lineEnd + 1] == 10)) lineEnd++;
+                string sizeLine = Encoding.ASCII.GetString(data, i, lineEnd - i).Trim();
+                int semi = sizeLine.IndexOf(';');
+                if (semi >= 0) sizeLine = sizeLine.Substring(0, semi).Trim();
+                int size;
+                if (!int.TryParse(sizeLine, System.Globalization.NumberStyles.HexNumber, null, out size)) break;
+                i = lineEnd + 2;
+                if (size <= 0) break;
+                if (i + size > end) size = end - i;
+                outp.Write(data, i, size);
+                i += size + 2;
+            }
+            return Encoding.UTF8.GetString(outp.ToArray());
+        }
+
+        static string HttpGetViaWebRequest(string url, int timeout)
         {
             try
             {
@@ -602,7 +744,7 @@ namespace CatcatchLauncher
             catch { return null; }
         }
 
-        static string HttpPost(string url, string body, int timeout)
+        static string HttpPostViaWebRequest(string url, string body, int timeout)
         {
             try
             {
@@ -616,7 +758,7 @@ namespace CatcatchLauncher
                 using (var sr = new StreamReader(rs, Encoding.UTF8))
                     return sr.ReadToEnd();
             }
-            catch (Exception ex) { Log("http error: " + ex.Message); return null; }
+            catch (Exception ex) { Log("http error(fallback): " + ex.Message); return null; }
         }
 
         // stat=true 且 message=success 且 code=0(或老版本无 code 字段)

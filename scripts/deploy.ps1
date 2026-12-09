@@ -77,11 +77,28 @@ try {
         } catch { return -1 }
     }
 
+    # 目录里挑下载器（与启动器 PickDownloader 完全一致）：M3U8.exe 优先，
+    # 否则取该目录里最新的 M3U8*.exe（按修改时间，同时间比版本号）。
+    function Pick-InDir([string] $dir) {
+        if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { return $null }
+        $plain = Join-Path $dir 'M3U8.exe'
+        if (Test-Path -LiteralPath $plain) { return (Get-Item -LiteralPath $plain).FullName }
+        $c = Get-ChildItem -LiteralPath $dir -Filter 'M3U8*.exe' -File -ErrorAction SilentlyContinue |
+             Sort-Object -Property LastWriteTime, @{ Expression = { Get-ExeVersionKey $_.FullName } } -Descending |
+             Select-Object -First 1
+        if ($c) { return $c.FullName }
+        return $null
+    }
+
     function Find-Downloader([string] $Given) {
         if ($Given -and (Test-Path -LiteralPath $Given)) { return (Get-Item -LiteralPath $Given).FullName }
         if (Test-Path -LiteralPath $srcCfg) {
             $saved = [System.IO.File]::ReadAllText($srcCfg, [System.Text.Encoding]::UTF8).Trim()
-            if ($saved -and (Test-Path -LiteralPath $saved)) { return (Get-Item -LiteralPath $saved).FullName }
+            if ($saved) {
+                $picked = Pick-InDir (Split-Path -Parent $saved)
+                if ($picked) { return $picked }
+                if (Test-Path -LiteralPath $saved) { return (Get-Item -LiteralPath $saved).FullName }
+            }
         }
         # 从注册表指向的已部署副本读 downloader.path（源包重复部署时自动定位上次的 exe）
         $regCmd = 'HKCU:\Software\Classes\catdl\shell\open\command'
@@ -99,25 +116,24 @@ try {
                 $depCfg = Join-Path $depDir 'downloader.path'
                 if (Test-Path -LiteralPath $depCfg) {
                     $saved = [System.IO.File]::ReadAllText($depCfg, [System.Text.Encoding]::UTF8).Trim()
-                    if ($saved -and (Test-Path -LiteralPath $saved)) { return (Get-Item -LiteralPath $saved).FullName }
+                    if ($saved) {
+                        $picked = Pick-InDir (Split-Path -Parent $saved)
+                        if ($picked) { return $picked }
+                        if (Test-Path -LiteralPath $saved) { return (Get-Item -LiteralPath $saved).FullName }
+                    }
                 }
             }
         }
         $probe = $srcDir
         for ($i = 0; $i -lt 3; $i++) {
-            $c = Get-ChildItem -LiteralPath $probe -Filter 'M3U8*.exe' -File -ErrorAction SilentlyContinue |
-                 Sort-Object -Property @{ Expression = { Get-ExeVersionKey $_.FullName } }, LastWriteTime -Descending |
-                 Select-Object -First 1
-            if ($c) { return $c.FullName }
+            $c = Pick-InDir $probe
+            if ($c) { return $c }
             $probe = Split-Path -Parent $probe
         }
         foreach ($d in (Get-PSDrive -PSProvider FileSystem).Root) {
             foreach ($sub in @('Program Files\M3U8', 'Program Files (x86)\M3U8', 'M3U8')) {
-                $dir = Join-Path $d $sub
-                $c = Get-ChildItem -LiteralPath $dir -Filter 'M3U8*.exe' -File -ErrorAction SilentlyContinue |
-                     Sort-Object -Property @{ Expression = { Get-ExeVersionKey $_.FullName } }, LastWriteTime -Descending |
-                     Select-Object -First 1
-                if ($c) { return $c.FullName }
+                $c = Pick-InDir (Join-Path $d $sub)
+                if ($c) { return $c }
             }
         }
         return $null

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -125,7 +125,7 @@ namespace CatcatchPanel
     class MainForm : Form
     {
         // 版本号：每次修改应用后递增（0.0.1 -> 0.0.2 -> 0.0.3 ...）
-        private const string VERSION = "0.0.11";
+        private const string VERSION = "0.0.12";
 
         private TextBox logBox;
         private Label statusLabel;

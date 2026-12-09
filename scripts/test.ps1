@@ -95,7 +95,15 @@ $exe      = $null
 $exeCfg   = Join-Path $checkDir 'downloader.path'
 if (Test-Path -LiteralPath $exeCfg) {
     $saved = [System.IO.File]::ReadAllText($exeCfg, [System.Text.Encoding]::UTF8).Trim()
-    if ($saved -and (Test-Path -LiteralPath $saved)) { $exe = Get-Item -LiteralPath $saved }
+    # 与启动器一致：downloader.path 只给目录线索，实际用 M3U8.exe 或该目录最新的 M3U8*.exe
+    $dir = if ($saved) { Split-Path -Parent $saved } else { '' }
+    if ($dir -and (Test-Path -LiteralPath (Join-Path $dir 'M3U8.exe'))) {
+        $exe = Get-Item -LiteralPath (Join-Path $dir 'M3U8.exe')
+    } elseif ($dir -and (Test-Path -LiteralPath $dir)) {
+        $exe = Get-ChildItem -LiteralPath $dir -Filter 'M3U8*.exe' -File -ErrorAction SilentlyContinue |
+               Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    }
+    if (-not $exe -and $saved -and (Test-Path -LiteralPath $saved)) { $exe = Get-Item -LiteralPath $saved }
 }
 if (-not $exe) {
     $probe = $checkDir
