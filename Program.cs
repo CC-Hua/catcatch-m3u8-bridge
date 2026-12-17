@@ -125,7 +125,7 @@ namespace CatcatchPanel
     class MainForm : Form
     {
         // 版本号：每次修改应用后递增（0.0.1 -> 0.0.2 -> 0.0.3 ...）
-        private const string VERSION = "0.0.12";
+        private const string VERSION = "0.0.13";
 
         private TextBox logBox;
         private Label statusLabel;

@@ -6,7 +6,7 @@ $work = 'E:\CCHua\Downloads\Ai Work\Workbuddy'
 $csc  = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 # 1) 读取版本号
-$m = Select-String -LiteralPath (Join-Path $proj 'Program.cs') -Pattern 'VERSION\s*=\s*"([\d\.]+)"'
+$m = Select-String -LiteralPath (Join-Path $proj 'Program.cs') -Pattern 'VERSION\s*=\s*"([0-9A-Za-z\.]+)"'
 if (-not $m) { throw '未能在 Program.cs 中找到 VERSION 常量' }
 $ver = $m.Matches[0].Groups[1].Value
 $baseName = "猫抓调用M3U8批量下载器v$ver"

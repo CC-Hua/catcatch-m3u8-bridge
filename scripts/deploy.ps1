@@ -139,6 +139,38 @@ try {
         return $null
     }
 
+    # 复制失败时补充可执行的排查建议（"访问被拒绝"通常不是脚本本身的问题）
+    function Add-CopyFailureAdvice([string]$file, [string]$dest, [System.Exception]$ex) {
+        $dir = Split-Path -Parent $dest
+        $denied = ($ex -is [System.UnauthorizedAccessException]) -or ($ex.Message -match '拒绝访问|Access is denied|being used|正由另一进程')
+        $dirWritable = $false
+        try {
+            $probe = Join-Path $dir ('.cc_write_test_' + [guid]::NewGuid().ToString('N'))
+            [System.IO.File]::WriteAllText($probe, 'x')
+            Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+            $dirWritable = $true
+        } catch { }
+        if ($file -ieq 'catcatch_launcher.exe') {
+            $procs = @(Get-Process -Name 'catcatch_launcher' -ErrorAction SilentlyContinue)
+            if ($procs.Count -gt 0) {
+                [void]$reasons.Add("  -> 检测到 catcatch_launcher.exe 正在运行，请等通知气泡消失（约 4 秒）或结束该进程后重试")
+            }
+        }
+        if (Test-Path -LiteralPath $dest) {
+            try {
+                $attr = (Get-Item -LiteralPath $dest -Force).Attributes
+                if (($attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+                    [void]$reasons.Add("  -> 目标文件带只读属性，请右键属性去掉只读后重试")
+                }
+            } catch { }
+        }
+        if (-not $dirWritable) {
+            [void]$reasons.Add("  -> 部署目录没有写入权限：请右键面板选「以管理员身份运行」再部署，或把下载器放到可写目录（不要放 Program Files 下）")
+        } elseif ($denied) {
+            [void]$reasons.Add("  -> 目录可写但仍被拒：多半是杀毒软件（360/腾讯管家/火绒/Defender）拦截了 exe 创建，请暂时退出杀软或把该目录加入白名单后重试")
+        }
+    }
+
     $exe = Find-Downloader $ExePath
     if (-not $exe) {
         try {
@@ -164,17 +196,42 @@ try {
         'catcatch_launcher.exe', 'catcatch.ico'
     )
     $copied = 0
+    $copyFailed = $false
     foreach ($f in $requiredFiles) {
         $s = Join-Path $srcDir $f
-        if (-not (Test-Path -LiteralPath $s)) { [void]$reasons.Add("缺少源文件: " + $f); continue }
+        if (-not (Test-Path -LiteralPath $s)) { [void]$reasons.Add("缺少源文件: " + $f); $copyFailed = $true; continue }
         $d = Join-Path $targetDir $f
         if ([System.IO.Path]::GetFullPath($s) -ieq [System.IO.Path]::GetFullPath($d)) { continue }
         try { Copy-Item -LiteralPath $s -Destination $d -Force; $copied++ }
-        catch { [void]$reasons.Add("复制失败 " + $f + ": " + $_.Exception.Message) }
+        catch {
+            $ex = $_.Exception
+            [void]$reasons.Add("复制失败 " + $f + ": " + $ex.Message)
+            Add-CopyFailureAdvice $f $d $ex
+            $copyFailed = $true
+        }
+    }
+
+    $launcher = Join-Path $targetDir 'catcatch_launcher.exe'
+    if ($copyFailed) {
+        # 复制失败就直接收尾：不再往下写注册表/自检，也不抛"复制后缺少..."这类误导性的二次错误
+        Write-Result $false
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $launcher)) {
+        [void]$reasons.Add("部署目录缺少 catcatch_launcher.exe（唯一协议处理器，不可缺失），请重新运行一键部署")
+        Write-Result $false
+        exit 1
     }
 
     $exeCfg = Join-Path $targetDir 'downloader.path'
-    [System.IO.File]::WriteAllText($exeCfg, $exe, (New-Object System.Text.UTF8Encoding($true)))
+    try { [System.IO.File]::WriteAllText($exeCfg, $exe, (New-Object System.Text.UTF8Encoding($true))) }
+    catch {
+        $ex = $_.Exception
+        [void]$reasons.Add("写入 downloader.path 失败: " + $ex.Message)
+        Add-CopyFailureAdvice 'downloader.path' $exeCfg $ex
+        Write-Result $false
+        exit 1
+    }
 
     $psExe = $null
     # 优先系统自带 PowerShell 5.1（稳定，规避 pwsh7 偶发 CLR 崩溃）；无则回退 pwsh
@@ -189,8 +246,6 @@ try {
     if (-not $psExe) { throw "未找到 PowerShell。" }
     [void]$ctx.Add("PowerShell: " + $psExe)
 
-    $launcher = Join-Path $targetDir 'catcatch_launcher.exe'
-    if (-not (Test-Path -LiteralPath $launcher)) { throw "复制后缺少 catcatch_launcher.exe（唯一协议处理器，不可缺失）。" }
 
     # 部署目录瘦身：旧链(中转+桥接脚本)与历史脚本副本全部就地清掉，只留调用所需文件
     if ([System.IO.Path]::GetFullPath($srcDir) -ine [System.IO.Path]::GetFullPath($targetDir)) {
