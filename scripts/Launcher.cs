@@ -318,7 +318,17 @@ namespace CatcatchLauncher
         {
             if (pos.Count > 0) Url = pos[0];
             if (pos.Count > 1) Referer = pos[1];
-            if (pos.Count > 2) Title = pos[2];
+            if (pos.Count > 2) Title = DecodeTitlePercent(pos[2]);
+        }
+
+        // Edge 通过自定义协议传参时会把非 ASCII 字符（如中文标题）编码成 UTF-8 百分号形式
+        // （%E6%AF%8F…）。协议结构字符 %22/%20/%09 已在解析前还原，这里只还原标题内容；
+        // URL 段保持原样，避免误伤地址里本身的 %xx 转义。
+        static string DecodeTitlePercent(string title)
+        {
+            if (string.IsNullOrEmpty(title) || title.IndexOf('%') < 0) return title;
+            try { return Uri.UnescapeDataString(title); }
+            catch { return title; }
         }
 
         // 原始协议串模式的赋值：
@@ -345,6 +355,7 @@ namespace CatcatchLauncher
             {
                 Title = pos[2];
             }
+            Title = DecodeTitlePercent(Title);
         }
 
         // ---------- 路径 ----------
